@@ -1,0 +1,172 @@
+
+import express from 'express';
+import bodyParser from 'body-parser';
+import * as admin from 'firebase-admin';
+import { APIClient, SendEmailRequest, TrackClient } from 'customerio-node';
+
+const app = express();
+app.use(bodyParser.json());
+
+// --- Configuration ---
+const FIREBASE_SERVICE_ACCOUNT_PATH = process.env.GOOGLE_APPLICATION_CREDENTIALS || '../google-services.json';
+const FIREBASE_BROADCAST_TOPIC = 'all_users';
+const CUSTOMERIO_SITE_ID = process.env.CUSTOMERIO_SITE_ID || '';
+const CUSTOMERIO_TRANSACTIONAL_MESSAGE_ID = '1';
+const CUSTOMERIO_BROADCAST_ID = 1;
+const CUSTOMERIO_SEGMENT_ID = 2;
+const WEBHOOK_SECRET_TOKEN = process.env.WEBHOOK_SECRET_TOKEN || 'your-secret-token';
+
+// --- Initialization ---
+try {
+  const serviceAccount = require(FIREBASE_SERVICE_ACCOUNT_PATH);
+  admin.initializeApp({
+    credential: admin.credential.cert(serviceAccount),
+  });
+  console.log("Firebase Admin SDK initialized successfully.");
+} catch (error) {
+  console.warn(`Warning: Firebase service account not found at ${FIREBASE_SERVICE_ACCOUNT_PATH}. Firebase features will be disabled.`);
+}
+
+const cioAppAPI = new APIClient(process.env.CUSTOMERIO_API_KEY || '');
+const cioTrack = new TrackClient(CUSTOMERIO_SITE_ID, process.env.CUSTOMERIO_API_KEY || '');
+
+if (!process.env.CUSTOMERIO_API_KEY) {
+    console.warn("Warning: CUSTOMERIO_API_KEY environment variable not set. Customer.io features will be disabled.");
+}
+if (!CUSTOMERIO_SITE_ID) {
+    console.warn("Warning: CUSTOMERIO_SITE_ID environment variable not set. Customer.io tracking features will be disabled.");
+}
+
+// --- Webhook Security Middleware ---
+const verifyWebhookSecret = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).send('Unauthorized: Missing or invalid authorization header.');
+    }
+    const token = authHeader.split(' ')[1];
+    if (token !== WEBHOOK_SECRET_TOKEN) {
+        return res.status(403).send('Forbidden: Invalid token.');
+    }
+    next();
+};
+
+
+// --- Routes ---
+
+app.get('/', (req, res) => {
+  const name = process.env.NAME || 'World';
+  res.send(`Hello ${name}!`);
+});
+
+/**
+ * Custom webhook endpoint to handle GET and POST requests from various services.
+ */
+app.all('/webhook', verifyWebhookSecret, async (req, res) => {
+    // GET request for simple verification (e.g., by some webhook providers)
+    if (req.method === 'GET') {
+        return res.status(200).send('Webhook endpoint is active.');
+    }
+
+    // POST request to process incoming data
+    if (req.method === 'POST') {
+        const { firebase, customerio } = req.body;
+        console.log('Received webhook payload:', req.body);
+
+        try {
+            // --- Firebase Action ---
+            if (firebase && firebase.action === 'updateUser' && firebase.userId && firebase.data) {
+                const { userId, data } = firebase;
+                await admin.firestore().collection('users').doc(userId).set(data, { merge: true });
+                console.log(`Firebase: Updated user ${userId} with data:`, data);
+            }
+
+            // --- Customer.io Action ---
+            if (customerio && customerio.action === 'updatePerson' && customerio.userId && customerio.attributes) {
+                const { userId, attributes } = customerio;
+                await cioTrack.identify(userId, attributes);
+                console.log(`Customer.io: Updated person ${userId} with attributes:`, attributes);
+            }
+
+            return res.status(200).send('Webhook processed successfully.');
+        } catch (error) {
+            console.error('Webhook processing error:', error);
+            return res.status(500).send('An error occurred during webhook processing.');
+        }
+    }
+
+    // Handle other methods
+    res.setHeader('Allow', 'GET, POST');
+    res.status(405).send('Method Not Allowed');
+});
+
+
+/**
+ * Sends a transactional (one-to-one) notification to a specific user.
+ */
+app.post('/send-notification', async (req, res) => {
+  const { userId, userEmail, deviceToken, title, body } = req.body;
+  if (!userId || !userEmail || !deviceToken || !title || !body) {
+    return res.status(400).send('Missing one or more required fields: userId, userEmail, deviceToken, title, body');
+  }
+
+  try {
+    const firebaseMessage = { notification: { title, body }, token: deviceToken };
+    await admin.messaging().send(firebaseMessage);
+    console.log(`Successfully sent Firebase notification to user ${userId}`);
+
+    const emailRequest = new SendEmailRequest({
+      to: userEmail,
+      transactional_message_id: CUSTOMERIO_TRANSACTIONAL_MESSAGE_ID,
+      message_data: { name: 'Customer', title, body },
+      identifiers: { id: userId },
+    });
+    await cioAppAPI.sendEmail(emailRequest);
+    console.log(`Successfully sent Customer.io email to user ${userId}`);
+
+    res.status(200).send('Notification sent successfully to all services.');
+  } catch (error) {
+    console.error('Error sending notification:', error);
+    res.status(500).send('An error occurred while sending the notification.');
+  }
+});
+
+/**
+ * Broadcasts a notification to all users subscribed to a topic.
+ */
+app.post('/broadcast', async (req, res) => {
+    const { title, body } = req.body;
+    if (!title || !body) {
+        return res.status(400).send('Missing required fields: title, body');
+    }
+
+    try {
+        const firebaseMessage: admin.messaging.Message = {
+            notification: { title, body },
+            topic: FIREBASE_BROADCAST_TOPIC,
+        };
+        const firebaseResponse = await admin.messaging().send(firebaseMessage);
+        console.log(`Firebase broadcast sent to topic '${FIREBASE_BROADCAST_TOPIC}'. Response:`, firebaseResponse);
+
+        const cioResponse = await cioAppAPI.triggerBroadcast(CUSTOMERIO_BROADCAST_ID,
+          { title, body },
+          { segment: { id: CUSTOMERIO_SEGMENT_ID } }
+        );
+        console.log('Customer.io broadcast triggered. Response:', cioResponse);
+
+        res.status(200).send('Broadcasts initiated successfully.');
+    } catch (error) {
+        console.error('Error sending broadcast:', error);
+        res.status(500).send('An error occurred while sending the broadcast.');
+    }
+});
+
+
+// --- Server Start ---
+const port = parseInt(process.env.PORT || '3000');
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Server listening for requests on port ${port}`);
+  });
+}
+
+export default app;
