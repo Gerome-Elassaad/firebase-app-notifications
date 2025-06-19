@@ -1,9 +1,19 @@
 {
   "compilerOptions": {
-    "target": "es5",
+    "target": "es2020", // Updated target to a more modern ECMAScript version
     "module": "commonjs",
+    "lib": ["es2020", "dom"], // Added DOM lib for completeness, es2020 for modern features
     "sourceMap": true,
     "outDir": "dist",
-    "esModuleInterop": true
-  }
+    "esModuleInterop": true,
+    "moduleResolution": "node", // Often good to be explicit for Node.js projects
+    "skipLibCheck": true, // Can help bypass issues in declaration files of dependencies
+    "forceConsistentCasingInFileNames": true,
+    "strict": true // Enabling strict mode is a good practice, though might require code changes
+    // If "strict": true causes too many new errors in the existing codebase,
+    // we can omit it for now or set specific strict flags like "strictNullChecks": true.
+    // For now, let's try with strict mode enabled.
+  },
+  "include": ["src/**/*"], // Explicitly include source files
+  "exclude": ["node_modules", "**/*.test.ts"] // Explicitly exclude node_modules and test files from direct compilation
 }

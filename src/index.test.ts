@@ -55,6 +55,56 @@ describe('API Endpoints', () => {
       expect(response.status).toBe(200);
       expect(mockIdentify).toHaveBeenCalledWith('cio-user', { last_login: 'now' });
     });
+
+    it('should handle Firebase push notification via webhook successfully', async () => {
+      const payload = {
+        notification: { title: 'Webhook Test', body: 'Webhook Body Test' },
+        recipient: { deviceToken: 'webhook-device-token' }
+      };
+      const response = await request(app)
+        .post('/webhook')
+        .set('Authorization', `Bearer ${WEBHOOK_SECRET_TOKEN}`)
+        .send(payload);
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('Webhook processed successfully.');
+      expect(mockFirebaseSend).toHaveBeenCalledWith({
+        notification: { title: 'Webhook Test', body: 'Webhook Body Test' },
+        token: 'webhook-device-token'
+      });
+    });
+
+    it('should return 401 if no auth token is provided for webhook', async () => {
+      const payload = { notification: { title: 'Test', body: 'Test' } };
+      const response = await request(app).post('/webhook').send(payload);
+      expect(response.status).toBe(401);
+    });
+
+    it('should return 403 if invalid auth token is provided for webhook', async () => {
+      const payload = { notification: { title: 'Test', body: 'Test' } };
+      const response = await request(app)
+        .post('/webhook')
+        .set('Authorization', 'Bearer invalid-token')
+        .send(payload);
+      expect(response.status).toBe(403);
+    });
+
+    it('should return 200 for GET request to webhook for verification', async () => {
+        const response = await request(app)
+            .get('/webhook')
+            .set('Authorization', `Bearer ${WEBHOOK_SECRET_TOKEN}`);
+        expect(response.status).toBe(200);
+        expect(response.text).toBe('Webhook endpoint is active.');
+    });
+
+    it('should return 405 for unsupported method on webhook', async () => {
+        const response = await request(app)
+            .put('/webhook') // Using PUT as an example of an unsupported method
+            .set('Authorization', `Bearer ${WEBHOOK_SECRET_TOKEN}`)
+            .send({});
+        expect(response.status).toBe(405);
+        expect(response.text).toBe('Method Not Allowed');
+    });
+
   });
 
   describe('POST /send-notification', () => {

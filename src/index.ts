@@ -50,6 +50,13 @@ const verifyWebhookSecret = (req: express.Request, res: express.Response, next: 
     next();
 };
 
+// --- Helper Functions ---
+const sendFirebaseNotification = async (deviceToken: string, title: string, body: string) => {
+    const firebaseMessage = { notification: { title, body }, token: deviceToken };
+    await admin.messaging().send(firebaseMessage);
+    console.log(`Firebase: Sent push notification to device ${deviceToken} with title: "${title}"`);
+};
+
 
 // --- Routes ---
 
@@ -69,23 +76,31 @@ app.all('/webhook', verifyWebhookSecret, async (req, res) => {
 
     // POST request to process incoming data
     if (req.method === 'POST') {
-        const { firebase, customerio } = req.body;
+        const { firebase, customerio, notification, recipient } = req.body;
         console.log('Received webhook payload:', req.body);
 
         try {
-            // --- Firebase Action ---
+            // --- Firebase Action (Existing) ---
             if (firebase && firebase.action === 'updateUser' && firebase.userId && firebase.data) {
                 const { userId, data } = firebase;
                 await admin.firestore().collection('users').doc(userId).set(data, { merge: true });
                 console.log(`Firebase: Updated user ${userId} with data:`, data);
             }
 
-            // --- Customer.io Action ---
+            // --- Customer.io Action (Existing) ---
             if (customerio && customerio.action === 'updatePerson' && customerio.userId && customerio.attributes) {
                 const { userId, attributes } = customerio;
                 await cioTrack.identify(userId, attributes);
                 console.log(`Customer.io: Updated person ${userId} with attributes:`, attributes);
             }
+
+            // --- New Firebase Push Notification from Webhook ---
+            if (notification && recipient && recipient.deviceToken && notification.title && notification.body) {
+                const { title, body } = notification;
+                const { deviceToken } = recipient;
+                await sendFirebaseNotification(deviceToken, title, body);
+            }
+
 
             return res.status(200).send('Webhook processed successfully.');
         } catch (error) {
@@ -110,9 +125,11 @@ app.post('/send-notification', async (req, res) => {
   }
 
   try {
-    const firebaseMessage = { notification: { title, body }, token: deviceToken };
-    await admin.messaging().send(firebaseMessage);
-    console.log(`Successfully sent Firebase notification to user ${userId}`);
+    await sendFirebaseNotification(deviceToken, title, body);
+    // The console log for success is now inside sendFirebaseNotification,
+    // but we can keep a user-specific log here if needed, or remove it.
+    // For now, let's assume sendFirebaseNotification's log is sufficient.
+    // console.log(`Successfully sent Firebase notification to user ${userId}`);
 
     const emailRequest = new SendEmailRequest({
       to: userEmail,
